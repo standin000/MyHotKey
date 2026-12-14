@@ -91,6 +91,10 @@ IniRead, ListFile, %IniFile%, Settings, ListFile, RunList.txt
 
 IniRead, ShellIntegration, %IniFile%, Settings, ShellIntegration, 1
 
+; Register Explorer context menu: 复制 UNC 路径 (mapped drive -> \\server\share\...)
+if ShellIntegration = 1
+	Gosub, RegisterCopyUNCShellMenu
+
 IniRead, GuiWMinus, %IniFile%, Settings, GuiWMinus, 20
 
 IniRead, GuiHMinus, %IniFile%, Settings, GuiHMinus, 250
@@ -263,6 +267,15 @@ FileBrowseUpDown =
 ;Plato Wu,2009/05/21: view-lookup-dict-mode
 GroupAdd, dict, ahk_class %DictClass%
 
+; File managers for UNC path copy (Ctrl+Alt+C)
+; Plato Wu,2009/04/21: _ can not be used in group name.
+GroupAdd, file_manager, ahk_class TTOTAL_CMD ; total commander
+GroupAdd, file_manager, ahk_class ExploreWClass ; explorer (legacy)
+GroupAdd, file_manager, ahk_class CabinetWClass ; explorer (Win10+)
+GroupAdd, file_manager, ahk_class Progman ; desktop
+GroupAdd, file_manager, ahk_class WorkerW ; desktop (Win10+)
+GroupAdd, file_manager, ahk_class TxUNCOM ; Unreal Commander
+
 ;#32770
 lookup_mode = 0
 lookup_hotkey = 0
@@ -270,6 +283,8 @@ alphabet="abcdefghijklmnopqrstuvwxyz"
 ;view_class =
 view_title =
 old_view_title =
+
+#Include %A_ScriptDir%\unc_path.ahk
 
 return ; End of autoexecute section.
 
@@ -296,12 +311,6 @@ return
 
 ; replace delete key in file_manager group to use my trash script
 ; Plato Wu,2014/03/28: use FreeCommader XE, it support user defined del key
-; Plato Wu,2009/04/21: _ can not be used in group name.
-GroupAdd file_manager, ahk_class TTOTAL_CMD ; total commander
-GroupAdd file_manager, ahk_class ExploreWClass ; explorer
-GroupAdd file_manager, ahk_class Progman ;desktop
-GroupAdd file_manager, ahk_class TxUNCOM ; Unreal Commander
-
 ; #IfWinActive ahk_group file_manager
 ; ^d::
 ; Delete::
@@ -321,6 +330,13 @@ GroupAdd file_manager, ahk_class TxUNCOM ; Unreal Commander
 ; ;WinGetClass, class, A
 ; ;MsgBox, The active window's class is "%class%".
 ; return
+
+; Ctrl+Alt+C: copy selected file/folder path as UNC (mapped drive -> \\ip\share\...)
+#IfWinActive ahk_group file_manager
+^!c::
+Gosub, CopySelectedUNCPath
+return
+#IfWinActive
 
 ; Plato Wu,2009/05/31: ^p & ^n need special handle in 320MPH_no_emacs
 #ifWinNotActive ahk_group 320MPH_no_emacs
@@ -1569,3 +1585,77 @@ Return
 ;     lookup_mode = 0
 ;   }
 ; return
+
+;--- Copy selected path as UNC (mapped drive -> \\server\share\...) ---
+CopySelectedUNCPath:
+WinGetClass, fmClass, A
+; Total Commander already has "copy UNC names" (cm_CopyNetNamesToClip = 2030)
+if (fmClass = "TTOTAL_CMD")
+{
+	SendMessage, 1075, 2030, 0, , ahk_class TTOTAL_CMD
+	ToolTip, UNC path copied (Total Commander)
+	SetTimer, ClearUNCPathTip, -1200
+	return
+}
+
+paths := GetExplorerSelectedPaths()
+if (paths = "")
+{
+	; Unreal Commander / others: fall back to clipboard file copy
+	clipSaved := ClipboardAll
+	Clipboard :=
+	Send, ^c
+	ClipWait, 1
+	if (ErrorLevel)
+	{
+		Clipboard := clipSaved
+		ToolTip, No file/folder selected
+		SetTimer, ClearUNCPathTip, -1200
+		return
+	}
+	paths := Clipboard
+	Clipboard := clipSaved
+}
+
+unc := PathsToUNC(paths)
+if (unc = "")
+{
+	ToolTip, No path to convert
+	SetTimer, ClearUNCPathTip, -1200
+	return
+}
+Clipboard := unc
+ToolTip, %unc%
+SetTimer, ClearUNCPathTip, -1800
+return
+
+ClearUNCPathTip:
+ToolTip
+return
+
+; Explorer / Desktop right-click menu -> CopyUNCPath.ahk (or PowerShell fallback)
+RegisterCopyUNCShellMenu:
+menuName = MyHotKeyCopyUNC
+menuText = 复制 UNC 路径
+helperAhk := A_ScriptDir . "\CopyUNCPath.ahk"
+helperExe := A_ScriptDir . "\CopyUNCPath.exe"
+if (A_AhkPath != "" && FileExist(helperAhk))
+	cmd = "%A_AhkPath%" "%helperAhk%" "`%1"
+else if FileExist(helperExe)
+	cmd = "%helperExe%" "`%1"
+else
+{
+	; Compiled MyHotKey.exe without AutoHotkey nearby: convert via PowerShell
+	cmd = powershell.exe -NoProfile -Command "$p='`%1'; if ($p -match '^([A-Za-z]):(\\.*)?$') { $d=$Matches[1]+':'; $n=New-Object -ComObject WScript.Network; $e=$n.EnumNetworkDrives(); for ($i=0; $i -lt $e.Count(); $i+=2) { if ($e.Item($i) -eq $d) { $rest=$Matches[2]; if (-not $rest) { $rest='\' }; $p=$e.Item($i+1)+$rest; break } } }; Set-Clipboard -Value $p"
+}
+
+RegWrite, REG_SZ, HKCU, Software\Classes\*\shell\%menuName%, , %menuText%
+RegWrite, REG_SZ, HKCU, Software\Classes\*\shell\%menuName%\command, , %cmd%
+RegWrite, REG_SZ, HKCU, Software\Classes\Directory\shell\%menuName%, , %menuText%
+RegWrite, REG_SZ, HKCU, Software\Classes\Directory\shell\%menuName%\command, , %cmd%
+; Folder background uses %V (current folder)
+cmdBg = %cmd%
+StringReplace, cmdBg, cmdBg, `%1, `%V, All
+RegWrite, REG_SZ, HKCU, Software\Classes\Directory\Background\shell\%menuName%, , %menuText%
+RegWrite, REG_SZ, HKCU, Software\Classes\Directory\Background\shell\%menuName%\command, , %cmdBg%
+return
